@@ -97,3 +97,7 @@ with no network, DB, R2 or Python; keep it that way.
 - Never hardcode secrets; all config comes from `.env` via `dotenv/config` in `config.mjs` / `web.mjs`.
 - Never crash a batch: `console.error`, mark the state entry `failed`, continue.
 - `ensureGenres()` must be called on the same client inside the same transaction as the product write.
+
+## Skills
+
+See `skills.md` for the Claude Code skills that fit this repo (which to use every time, which for specific tasks, and which to skip). Where a skill conflicts with this file or `CONTRACT.md`, those win.
