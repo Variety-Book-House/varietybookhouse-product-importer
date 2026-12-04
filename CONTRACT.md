@@ -265,6 +265,7 @@ image 2 → crop → barcode → ocr → …
 - `data/products.json` is the committed source of truth for matching:
   `{ fetchedAt, count, products: [{ id, title, author, mrp, isbn }] }`.
 - Regenerate with `node scripts/snapshot-products.mjs` (the only code that reads the `products` table wholesale).
+  `products.author` no longer exists (authors/publishers refactor), so the script rebuilds `author` as a comma-joined string: `string_agg(authors.name, ', ' ORDER BY product_authors.sort_order)` over `product_authors` → `authors`, `''` when a product has none. Matching still reads a plain string.
 - `fetchProducts()` reads and memoises that file — no pool, no network. Missing/corrupt file throws and all books fall back to `needs_review`.
 - `DATABASE_URL` is needed only at commit time, not to match.
 
@@ -276,8 +277,10 @@ image 2 → crop → barcode → ocr → …
   - `genre` (default `[]`) merged with the row's existing `genre` column via `mergeGenres` (dedupe case-insensitive, existing first).
   - `ensureGenres(client, genres)` in the same transaction: `INSERT INTO genres (genre) VALUES ($1) ON CONFLICT (genre) DO NOTHING` — never creates duplicates; callers must pass the same `client` as the update transaction.
   - `UPDATE products SET images = $1, thumbnails = $2, "ISBN" = COALESCE("ISBN", $3), genre = $4 WHERE id = $5` (genre `$4` = deduped merged list; kept only when the list is non-empty).
-- `createProduct({ title, author, mrp, isbn, images, thumbnails, genres })` →
-  `INSERT INTO products (title, author, mrp, "ISBN", images, thumbnails, stock, "is_active", genre) VALUES (...)` RETURNING id, in a transaction that runs `ensureGenres` first (genres default `[]`, deduped; stock 0, is_active true, `type` null)
+- `createProduct({ title, author, mrp, isbn, images, thumbnails, genres })` → one transaction: `ensureGenres` first (genres default `[]`), then
+  `INSERT INTO products (title, mrp, "ISBN", images, thumbnails, stock, "is_active", genre) VALUES (...)` RETURNING id (stock 0, is_active true, `type` null; there is **no** `author` column on `products`), then `ensureProductAuthors(client, id, splitAuthors(author))`.
+  - `splitAuthors(raw)`: the single free-text author field is split on commas, trimmed, blanks and exact duplicates dropped, order kept (same rule the authors/publishers migration used).
+  - `ensureProductAuthors`: per name, `INSERT INTO authors (name) ... ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name RETURNING id` (`authors.name` is unique), then `INSERT INTO product_authors (product_id, author_id, sort_order) ... ON CONFLICT (product_id, author_id) DO NOTHING`, `sort_order` = position in the list. A blank author creates no rows.
 - `appendCatalogue({ id, title, author, mrp, isbn })` — folds a just-created product into the catalogue WITHOUT reading the products table: pushes the row into the memoised in-memory list (so `/api/search` and later matching see it immediately) and rewrites `data/products.json` atomically (tmp+rename, refreshed `count`/`fetchedAt`). Deduped by id. If the snapshot file was missing/corrupt the memory still gains the row but the file is NOT rewritten — a partial file would mask the "snapshot missing → needs_review degradation" signal; regenerate via `scripts/snapshot-products.mjs` instead. Path overridable in tests via `BSI_CATALOGUE_PATH` (read at module load).
 - Pool: `new pg.Pool({ connectionString, max: 2, idleTimeoutMillis: 30000 })`; opened lazily on the first write only; `close()` exported.
 
