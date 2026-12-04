@@ -192,6 +192,43 @@ export async function commitBook({ productId, newImages, newThumbnails, isbn, ge
   }
 }
 
+/**
+ * The catalogue stores authors in `authors` + `product_authors` (there is no
+ * `products.author` column any more). The review UI still edits one free-text
+ * author field, so split it the same way the authors/publishers migration split
+ * the old column: on commas, trimmed, blanks dropped, order kept.
+ */
+export function splitAuthors(raw) {
+  const seen = new Set()
+  const out = []
+  for (const part of String(raw ?? '').split(',')) {
+    const name = part.trim()
+    if (!name || seen.has(name)) continue
+    seen.add(name)
+    out.push(name)
+  }
+  return out
+}
+
+/**
+ * Links a product to its authors, creating missing `authors` rows. `authors.name`
+ * is unique, so the upsert is a no-op rename that lets RETURNING hand back the
+ * existing id. MUST be called inside a transaction (same client).
+ */
+export async function ensureProductAuthors(client, productId, names) {
+  let sortOrder = 0
+  for (const name of names ?? []) {
+    const { rows } = await client.query(
+      'INSERT INTO authors (name) VALUES ($1) ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name RETURNING id',
+      [name],
+    )
+    await client.query(
+      'INSERT INTO product_authors (product_id, author_id, sort_order) VALUES ($1, $2, $3) ON CONFLICT (product_id, author_id) DO NOTHING',
+      [productId, rows[0].id, sortOrder++],
+    )
+  }
+}
+
 export async function createProduct({ title, author, mrp, isbn, images, thumbnails, genres = [] }) {
   const genresClean = genres ?? []
   const client = await getPool().connect()
@@ -199,10 +236,11 @@ export async function createProduct({ title, author, mrp, isbn, images, thumbnai
     await client.query('BEGIN')
     await ensureGenres(client, genresClean)
     const { rows } = await client.query(
-      `INSERT INTO products (title, author, mrp, "ISBN", images, thumbnails, stock, is_active, genre)
-       VALUES ($1, $2, $3, $4, $5, $6, 0, true, $7) RETURNING id`,
-      [title, author ?? null, mrp, isbn ?? null, images ?? [], thumbnails ?? [], genresClean],
+      `INSERT INTO products (title, mrp, "ISBN", images, thumbnails, stock, is_active, genre)
+       VALUES ($1, $2, $3, $4, $5, 0, true, $6) RETURNING id`,
+      [title, mrp, isbn ?? null, images ?? [], thumbnails ?? [], genresClean],
     )
+    await ensureProductAuthors(client, rows[0].id, splitAuthors(author))
     await client.query('COMMIT')
     return rows[0].id
   } catch (e) {
