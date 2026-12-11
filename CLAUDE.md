@@ -1,4 +1,4 @@
-# AGENTS.md
+# CLAUDE.md
 
 Standalone Node ESM tool that imports scanned book covers into the Variety Book House catalogue.
 Lives **outside** the main repo — no repo code is modified. `CONTRACT.md` is the detailed spec
