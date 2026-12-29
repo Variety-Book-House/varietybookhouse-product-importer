@@ -146,6 +146,7 @@ export class JobState {
       chosenProductId: null,
       createdProductId: null,
       commitError: null,
+      skipped: null,
       urls: null,
     }
     this.state.books[key] = { ...defaults, ...(this.state.books[key] ?? {}), ...fields }

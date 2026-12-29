@@ -7,6 +7,7 @@ import { endProgress, getProgress, resetProgress, startProgress } from '../src/p
 
 vi.mock('../src/db.mjs', () => ({
   commitBook: vi.fn(async () => ({ images: ['a'], thumbnails: ['b'] })),
+  getProductImages: vi.fn(async () => ({ images: [], thumbnails: [] })),
   createProduct: vi.fn(async () => 'new-id'),
 }))
 
@@ -22,9 +23,10 @@ vi.mock('../src/image.mjs', () => ({
 }))
 
 const { commitConfirmed } = await import('../src/commit.mjs')
-const { commitBook } = await import('../src/db.mjs')
+const { commitBook, getProductImages } = await import('../src/db.mjs')
 const { putIfMissing } = await import('../src/r2.mjs')
 const { mergeGenres, mergePairs } = await vi.importActual('../src/db.mjs')
+const { duplicateImageReason } = await import('../src/dedupe.mjs')
 
 const FRONT_SHA = 'a'.repeat(64)
 const BACK_SHA = 'b'.repeat(64)
@@ -117,6 +119,57 @@ describe('commit.mjs progress', () => {
     ])
   })
 
+  it('skips a book whose product already has its front and back images, uploading nothing', async () => {
+    const state = await makeState(jobDir)
+    getProductImages.mockResolvedValueOnce({
+      images: ['https://r2.test/old-front.webp', 'https://r2.test/old-back.webp'],
+      thumbnails: ['https://r2.test/old-front-card.webp', 'https://r2.test/old-back-card.webp'],
+    })
+
+    const results = await commitConfirmed({ state })
+
+    expect(results[0]).toMatchObject({ key: 'dune', status: 'skipped', error: null })
+    expect(results[0].reason).toMatch(/already has 2 images/)
+    expect(results[1].status).toBe('committed')
+    expect(putIfMissing).toHaveBeenCalledTimes(2)
+    expect(commitBook).toHaveBeenCalledTimes(1)
+    expect(commitBook).toHaveBeenCalledWith(expect.objectContaining({ productId: 'p-2' }))
+    const dune = state.getBook('dune')
+    expect(dune.status).toBe('committed')
+    expect(dune.skipped).toMatch(/already has 2 images/)
+    expect(dune.urls).toMatchObject({ frontDetail: 'https://r2.test/old-front.webp', backDetail: 'https://r2.test/old-back.webp' })
+  })
+
+  it('skips when the exact image URLs this book would upload are already on the product', async () => {
+    const state = await makeState(jobDir)
+    getProductImages.mockResolvedValueOnce({ images: [], thumbnails: [] })
+    getProductImages.mockResolvedValueOnce({
+      images: ['https://r2.test/optimized/detail/neuromancer/neuromancer-front.webp'],
+      thumbnails: [],
+    })
+
+    const results = await commitConfirmed({ state })
+
+    expect(results.map((r) => r.status)).toEqual(['committed', 'skipped'])
+    expect(results[1].reason).toMatch(/already uploaded/)
+    expect(commitBook).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports a skip when commitBook finds the covers under the row lock', async () => {
+    const state = await makeState(jobDir)
+    commitBook.mockImplementationOnce(async () => ({
+      skipped: true,
+      reason: 'product already has 2 images (front and back)',
+      images: ['x', 'y'],
+      thumbnails: ['xc', 'yc'],
+    }))
+
+    const results = await commitConfirmed({ state })
+
+    expect(results[0].status).toBe('skipped')
+    expect(state.getBook('dune').urls.frontDetail).toBe('x')
+  })
+
   it('keeps the bar moving and records errors when a book fails to commit', async () => {
     const state = await makeState(jobDir)
     commitBook.mockImplementationOnce(async () => {
@@ -174,6 +227,21 @@ describe('mergeGenres', () => {
   it('tolerates missing arrays', () => {
     expect(mergeGenres(undefined, ['Fiction'])).toEqual(['Fiction'])
     expect(mergeGenres(['Fiction'], undefined)).toEqual(['Fiction'])
+  })
+})
+
+describe('duplicateImageReason', () => {
+  it('allows a commit when the product has fewer than two images and none of ours', () => {
+    expect(duplicateImageReason([], ['a', 'b'])).toBeNull()
+    expect(duplicateImageReason(['front'], ['back'])).toBeNull()
+    expect(duplicateImageReason(['front'], ['front', 'back'])).toBeNull()
+  })
+
+  it('flags covers already present or a product that already has front and back', () => {
+    expect(duplicateImageReason(['a', 'b'], ['a', 'b'])).toMatch(/already uploaded/)
+    expect(duplicateImageReason(['a'], ['a'])).toMatch(/already uploaded/)
+    expect(duplicateImageReason(['x', 'y'], ['a'])).toMatch(/already has 2 images/)
+    expect(duplicateImageReason(null, [])).toBeNull()
   })
 })
 

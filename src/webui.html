@@ -489,6 +489,7 @@
   .result-row:first-of-type { border-top: none; }
   .result-row .ok { color: var(--green); font-weight: 700; }
   .result-row .err { color: var(--red); font-weight: 700; }
+  .result-row .skip { color: var(--amber); font-weight: 700; }
   .result-row .detail { color: var(--muted); font-size: 12.5px; }
 
   .spinner {
@@ -687,11 +688,13 @@
   var progressBusy = false;
 
   var TABS = [
-    { id: 'matched', label: 'Matched', match: function (b) { return b.status === 'matched' || b.status === 'created' || b.status === 'committed'; } },
-    { id: 'review', label: 'Review', match: function (b) { return b.status === 'needs_review'; } },
-    { id: 'unmatched', label: 'Unmatched', match: function (b) { return b.status === 'unmatched'; } },
-    { id: 'pending', label: 'Not committed', match: function (b) { return b.status !== 'committed'; } },
+    // dismissed books live only in their own tab (and under "All"), not in the status tabs
+    { id: 'matched', label: 'Matched', match: function (b) { return !b.dismissed && (b.status === 'matched' || b.status === 'created' || b.status === 'committed'); } },
+    { id: 'review', label: 'Review', match: function (b) { return !b.dismissed && b.status === 'needs_review'; } },
+    { id: 'unmatched', label: 'Unmatched', match: function (b) { return !b.dismissed && b.status === 'unmatched'; } },
+    { id: 'pending', label: 'Not committed', match: function (b) { return !b.dismissed && b.status !== 'committed'; } },
     { id: 'committed', label: 'Committed', match: function (b) { return b.status === 'committed'; } },
+    { id: 'dismissed', label: 'Dismissed', match: function (b) { return Boolean(b.dismissed); } },
     { id: 'failed', label: 'Failed', match: null },
     { id: 'all', label: 'All', match: function () { return true; } }
   ];
@@ -739,7 +742,7 @@
     refreshQueued = true;
     setTimeout(function () {
       refreshQueued = false;
-      loadState();
+      loadState(true);
     }, 450);
   }
 
@@ -850,23 +853,42 @@
     return data;
   }
 
-  async function loadState() {
+  // The background poll fires every 8s and the scan saves after every image. Rebuilding the page
+  // each time threw away focus and scroll, so a poll that brings no new data now renders nothing.
+  var lastSig = null;
+
+  async function loadState(force) {
     try {
-      state = await api('/api/state');
-      state.bySha = {};
-      (state.images || []).forEach(function (im) {
-        if (im && im.sha) state.bySha[im.sha] = im;
+      var next = await api('/api/state');
+      next.bySha = {};
+      (next.images || []).forEach(function (im) {
+        if (im && im.sha) next.bySha[im.sha] = im;
       });
+      var sig = JSON.stringify([next.folder, next.dryRun, next.ocr, next.db, next.r2, next.llm,
+        next.enrichModel, next.counts, next.books, next.images]);
+      var unchanged = !force && state && sig === lastSig;
+      state = next;
+      lastSig = sig;
       lastUpdated = Date.now();
-      if (state.folder && !choosingFolder) {
-        document.getElementById('folder-picker').hidden = true;
-        render();
-      } else {
-        document.getElementById('folder-picker').hidden = false;
-        initBrowser(browserPath || '');
-        render();
+      if (unchanged) {
+        if (!progressTimer) renderProgress(state.progress);
+        return;
+      }
+      backgroundRender = true;
+      try {
+        if (state.folder && !choosingFolder) {
+          document.getElementById('folder-picker').hidden = true;
+          render();
+        } else {
+          document.getElementById('folder-picker').hidden = false;
+          initBrowser(browserPath || '');
+          render();
+        }
+      } finally {
+        backgroundRender = false;
       }
     } catch (e) {
+      lastSig = null;
       var el2 = document.getElementById('content');
       el2.innerHTML = '';
       el2.appendChild(h('div', { class: 'empty' }, [
@@ -944,7 +966,7 @@
       });
       choosingFolder = false;
       toast('Job started, loading…');
-      loadState();
+      loadState(true);
     } catch (e) {
       toast('Failed to start job: ' + e.message);
       btn.disabled = false;
@@ -958,8 +980,8 @@
     var btn = document.getElementById('btn-stop-job');
     btn.textContent = 'Stopping…';
     try {
-      await api('/api/stop-job', { method: 'POST' });
-      toast('Job stopped');
+      var res = await api('/api/stop-job', { method: 'POST' });
+      toast(res.stopped ? 'Stopping after the current scan…' : 'No job is running');
       btn.hidden = true;
       document.getElementById('btn-start-here').disabled = false;
     } catch (e) {
@@ -978,8 +1000,9 @@
   function counts() {
     var books = state ? state.books : [];
     var failed = state ? state.images.filter(function (i) { return i.status === 'failed'; }).length : 0;
-    var c = { matched: 0, review: 0, unmatched: 0, pending: 0, committed: 0, all: books.length, failed: failed };
+    var c = { matched: 0, review: 0, unmatched: 0, pending: 0, committed: 0, dismissed: 0, all: books.length, failed: failed };
     books.forEach(function (b) {
+      if (b.dismissed) { c.dismissed++; if (b.status === 'committed') c.committed++; return; }
       if (b.status === 'matched' || b.status === 'created' || b.status === 'committed') c.matched++;
       if (b.status === 'needs_review') c.review++;
       if (b.status === 'unmatched') c.unmatched++;
@@ -1047,6 +1070,10 @@
     var box = h('div', { class: 'empty' });
     if (tab === 'failed') {
       box.appendChild(h('div', { text: 'No failed images. Everything processed cleanly.' }));
+      return box;
+    }
+    if (tab === 'dismissed') {
+      box.appendChild(h('div', { text: 'No dismissed books. Books you Reject show up here, and Undo dismiss brings them back.' }));
       return box;
     }
     box.appendChild(h('div', { text: 'No books in this tab.' }));
@@ -1175,7 +1202,7 @@
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ position: position })
     }).then(function () {
-      return loadState();
+      return loadState(true);
     }).catch(function (e) {
       alert('could not change position: ' + e.message);
     });
@@ -1187,7 +1214,7 @@
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: action })
     }).then(function () {
-      return loadState();
+      return loadState(true);
     }).catch(function (e) {
       alert('could not ' + action + ': ' + e.message);
     });
@@ -1372,7 +1399,7 @@
     var wrap = h('div', { class: 'search-wrap' });
     wrap.appendChild(h('div', { class: 'create-label', text: 'Search catalogue' }));
     var row = h('div', { class: 'search-row' });
-    var input = h('input', { type: 'text', placeholder: 'title, author or ISBN', value: st.q });
+    var input = h('input', { type: 'text', placeholder: 'title, author or ISBN', value: st.q, 'data-search-key': book.key });
     input.addEventListener('input', function () { st.q = input.value; });
     input.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); run(); } });
     var btn = h('button', { class: 'small', type: 'button', text: st.loading ? 'Searching…' : 'Search' });
@@ -1564,7 +1591,10 @@
     if (book.status === 'committed' && book.urls) {
       var urls = book.urls;
       var links = h('div', { class: 'action-row' });
-      links.appendChild(h('span', { class: 'status-pill committed', text: 'in database' }));
+      links.appendChild(h('span', { class: 'status-pill committed', text: book.skipped ? 'already in database' : 'in database' }));
+      if (book.skipped) {
+        links.appendChild(h('span', { class: 'dismissed-note', text: 'Skipped, nothing uploaded: ' + book.skipped }));
+      }
       if (urls.frontCard) links.appendChild(h('a', { href: urls.frontCard, target: '_blank', rel: 'noopener', text: 'front card' }));
       if (urls.frontDetail) links.appendChild(h('a', { href: urls.frontDetail, target: '_blank', rel: 'noopener', text: 'front detail' }));
       if (urls.backCard) links.appendChild(h('a', { href: urls.backCard, target: '_blank', rel: 'noopener', text: 'back card' }));
@@ -1623,10 +1653,10 @@
 
   function renderContent() {
     var box = document.getElementById('content');
-    box.innerHTML = '';
-    if (!state) return;
+    if (!state) { box.innerHTML = ''; return; }
 
     if (is_activeTab === 'failed') {
+      box.innerHTML = '';
       var failed = state.images.filter(function (i) { return i.status === 'failed'; });
       if (failed.length === 0) {
         box.appendChild(emptyMessage('failed'));
@@ -1655,33 +1685,127 @@
     var tab = TABS.find(function (t) { return t.id === is_activeTab; });
     var books = state.books.filter(tab.match);
     if (books.length === 0) {
+      box.innerHTML = '';
       box.appendChild(emptyMessage(is_activeTab));
       return;
     }
 
-    var main = books.filter(function (b) { return !b.dismissed; });
-    var dismissed = books.filter(function (b) { return b.dismissed; });
-    var list = h('div', { class: 'cards' });
-    main.forEach(function (b) { list.appendChild(bookCard(b)); });
-    box.appendChild(list);
+    heldCards = false;
+    var live = {};
+    state.books.forEach(function (b) { live[b.key] = true; });
+    Object.keys(cardCache).forEach(function (k) { if (!live[k]) delete cardCache[k]; });
 
+    // in the Dismissed tab they are the whole list, so no separate "Dismissed" section
+    var inDismissedTab = is_activeTab === 'dismissed';
+    var main = books.filter(function (b) { return inDismissedTab || !b.dismissed; });
+    var dismissed = inDismissedTab ? [] : books.filter(function (b) { return b.dismissed; });
+    var wanted = [mainList];
+    reconcile(mainList, main.map(cardFor));
     if (dismissed.length > 0) {
-      var dhead = h('div', { class: 'section-head', style: 'margin-top: 20px;' }, [
+      wanted.push(h('div', { class: 'section-head', style: 'margin-top: 20px;' }, [
         h('h3', { text: 'Dismissed (' + dismissed.length + ')' })
-      ]);
-      box.appendChild(dhead);
-      var dlist = h('div', { class: 'cards' });
-      dismissed.forEach(function (b) { dlist.appendChild(bookCard(b)); });
-      box.appendChild(dlist);
+      ]));
+      wanted.push(dismissedList);
+      reconcile(dismissedList, dismissed.map(cardFor));
+    }
+    reconcile(box, wanted);
+  }
+
+  // Cards are cached by book key and reused while nothing they show has changed, and the list is
+  // patched in place instead of cleared. A scan finishing another book then leaves the cards you
+  // are working on (and the focus, caret and scroll position inside them) untouched.
+  var cardCache = {};
+  var mainList = h('div', { class: 'cards' });
+  var dismissedList = h('div', { class: 'cards' });
+
+  function cardSig(book) {
+    var imgs = state.bySha || {};
+    var st = searchStore[book.key] || {};
+    return JSON.stringify([
+      book,
+      book.front ? imgs[book.front] : null,
+      book.back ? imgs[book.back] : null,
+      busy,
+      [Boolean(st.loading), st.error || '', st.results || null],
+      book.front ? cropVersion[book.front] : null,
+      book.back ? cropVersion[book.back] : null
+    ]);
+  }
+
+  // true only while a background refresh (poll / scan progress) is rendering. A card with a focused
+  // text box is left alone then: swapping it would drop the caret mid-typing. It is rebuilt on blur.
+  var backgroundRender = false;
+  var heldCards = false;
+
+  function hasTypingFocus(el) {
+    var ae = document.activeElement;
+    return !!ae && ae.tagName === 'INPUT' && el.contains(ae);
+  }
+
+  document.addEventListener('focusout', function () {
+    if (!heldCards) return;
+    setTimeout(function () { if (heldCards) render(); }, 0);
+  });
+
+  function cardFor(book) {
+    var sig = cardSig(book);
+    var hit = cardCache[book.key];
+    if (hit && hit.sig === sig) return hit.el;
+    if (hit && backgroundRender && hasTypingFocus(hit.el)) {
+      heldCards = true;
+      return hit.el;
+    }
+    var el = bookCard(book);
+    cardCache[book.key] = { sig: sig, el: el };
+    return el;
+  }
+
+  function reconcile(container, nodes) {
+    var want = new Set(nodes);
+    var cur = container.firstChild;
+    nodes.forEach(function (n) {
+      while (cur && cur !== n && !want.has(cur)) {
+        var drop = cur;
+        cur = cur.nextSibling;
+        container.removeChild(drop);
+      }
+      if (cur === n) cur = cur.nextSibling;
+      else container.insertBefore(n, cur);
+    });
+    while (cur) {
+      var next = cur.nextSibling;
+      container.removeChild(cur);
+      cur = next;
+    }
+  }
+
+  function captureSearchFocus() {
+    var ae = document.activeElement;
+    if (!ae || ae.tagName !== 'INPUT' || !ae.getAttribute('data-search-key')) return null;
+    return { key: ae.getAttribute('data-search-key'), start: ae.selectionStart, end: ae.selectionEnd };
+  }
+
+  function restoreSearchFocus(f) {
+    if (!f) return;
+    var inputs = document.querySelectorAll('input[data-search-key]');
+    for (var i = 0; i < inputs.length; i++) {
+      if (inputs[i].getAttribute('data-search-key') !== f.key) continue;
+      if (document.activeElement !== inputs[i]) {
+        inputs[i].focus();
+        try { inputs[i].setSelectionRange(f.start, f.end); } catch (e) { /* non-text input */ }
+      }
+      return;
     }
   }
 
   function render() {
     if (!state) return;
+    var searchFocus = captureSearchFocus();
     renderHeader();
     renderTabs();
     renderContent();
     restoreCreateFocus();
+    restoreSearchFocus(searchFocus);
     if (!progressTimer) renderProgress(state.progress);
   }
 
@@ -1779,14 +1903,24 @@
     var box = document.getElementById('commit-results');
     box.innerHTML = '';
     box.hidden = false;
-    var okCount = results.filter(function (r) { return !r.error; }).length;
-    box.appendChild(h('h3', { text: 'Commit results — ' + okCount + ' succeeded, ' + (results.length - okCount) + ' failed' }));
+    var skipCount = results.filter(function (r) { return r.status === 'skipped'; }).length;
+    var failCount = results.filter(function (r) { return r.error; }).length;
+    var okCount = results.length - failCount - skipCount;
+    box.appendChild(h('h3', {
+      text: 'Commit results — ' + okCount + ' committed' +
+        (skipCount ? ', ' + skipCount + ' skipped (images already found)' : '') + ', ' + failCount + ' failed'
+    }));
     results.forEach(function (r) {
       var row = h('div', { class: 'result-row' });
-      var book = state.books[r.key];
-      row.appendChild(h('span', { class: r.error ? 'err' : 'ok', text: r.error ? '✗' : '✓' }));
+      var book = (state.books || []).find(function (b) { return b.key === r.key; });
+      var skipped = r.status === 'skipped';
+      row.appendChild(h('span', {
+        class: r.error ? 'err' : skipped ? 'skip' : 'ok',
+        text: r.error ? '✗' : skipped ? '↷' : '✓'
+      }));
       row.appendChild(h('span', { text: (book && book.title) || r.key }));
       if (r.error) row.appendChild(h('span', { class: 'detail', text: r.error }));
+      if (skipped) row.appendChild(h('span', { class: 'detail', text: 'skipped: ' + r.reason + ', nothing uploaded' }));
       box.appendChild(row);
     });
   }
@@ -1804,7 +1938,7 @@
     renderProgress(null);
   });
   document.getElementById('btn-refresh').addEventListener('click', function () {
-    loadState();
+    loadState(true);
   });
   document.getElementById('btn-change-folder').addEventListener('click', function () {
     choosingFolder = true;

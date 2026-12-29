@@ -25,7 +25,25 @@ function httpError(message, status) {
   return err
 }
 
+// A scan runs inside one /api/start-job request and keeps its own in-memory state, saving the whole
+// file after every image. UI edits that loaded and rewrote state.json on their own were overwritten by
+// the scan's next save, so while a job runs every handler works on that same live object instead.
+let activeJob = null
+
+function liveJob(jobDir) {
+  return activeJob && path.resolve(activeJob.jobDir) === path.resolve(jobDir) ? activeJob : null
+}
+
+async function openJob(jobDir) {
+  const live = liveJob(jobDir)
+  if (live) return live
+  const { JobState } = await import('./state.mjs')
+  return new JobState(jobDir).load()
+}
+
 async function loadState(jobDir) {
+  const live = liveJob(jobDir)
+  if (live) return live.state
   try {
     const raw = await readFile(path.join(jobDir, 'state.json'), 'utf8')
     const state = JSON.parse(raw)
@@ -39,6 +57,11 @@ async function loadState(jobDir) {
 }
 
 async function saveState(jobDir, state) {
+  const live = liveJob(jobDir)
+  if (live && live.state === state) {
+    live.save()
+    return
+  }
   state.updatedAt = new Date().toISOString()
   const file = path.join(jobDir, 'state.json')
   const tmp = `${file}.tmp-${process.pid}`
@@ -346,9 +369,8 @@ async function handle(req, res, ctx) {
     const body = await readJsonBody(req)
     const raw = body.position
     if (raw !== 'front' && raw !== 'back' && raw !== 'auto') throw httpError("position must be 'front', 'back' or 'auto'", 400)
-    const { JobState } = await import('./state.mjs')
     const { recomputeBookForImage } = await import('./pipeline.mjs')
-    const jobState = new JobState(ctx.jobDir).load()
+    const jobState = await openJob(ctx.jobDir)
     const img = jobState.getImage(sha)
     if (!img) throw httpError('image not found', 404)
     img.positionOverride = raw === 'auto' ? null : raw
@@ -360,9 +382,8 @@ async function handle(req, res, ctx) {
   if (req.method === 'POST' && (m = p.match(/^\/api\/image\/([a-f0-9]{64})\/crop$/))) {
     const sha = m[1].toLowerCase()
     const body = await readJsonBody(req)
-    const { JobState } = await import('./state.mjs')
     const sharp = (await import('sharp')).default
-    const jobState = new JobState(ctx.jobDir).load()
+    const jobState = await openJob(ctx.jobDir)
     const img = jobState.getImage(sha)
     if (!img) throw httpError('image not found', 404)
     const cropsDir = path.join(ctx.jobDir, 'crops')
@@ -436,9 +457,8 @@ async function handle(req, res, ctx) {
     const body = await readJsonBody(req)
     const action = body.action
     if (action !== 'out' && action !== 'merge') throw httpError("action must be 'out' or 'merge'", 400)
-    const { JobState } = await import('./state.mjs')
     const { splitImage, matchBooks } = await import('./pipeline.mjs')
-    const jobState = new JobState(ctx.jobDir).load()
+    const jobState = await openJob(ctx.jobDir)
     const img = jobState.getImage(sha)
     if (!img) throw httpError('image not found', 404)
     if (img.status === 'committed') throw httpError('image is already committed', 409)
@@ -504,6 +524,7 @@ async function handle(req, res, ctx) {
       const { JobState } = await import('./state.mjs')
       const pipeline = await import('./pipeline.mjs')
       const jobState = new JobState(ctx.jobDir).load()
+      activeJob = jobState
       let retried
       if (typeof pipeline.retryFailed === 'function') {
         retried = await pipeline.retryFailed(jobState)
@@ -519,6 +540,7 @@ async function handle(req, res, ctx) {
       await saveState(ctx.jobDir, jobState.stateData)
       return sendJson(res, 200, { ok: true, retried })
     } finally {
+      activeJob = null
       jobInProgress = false
     }
   }
@@ -592,6 +614,7 @@ async function handle(req, res, ctx) {
 
       const state = new JobState(ctx.jobDir)
       state.reset(folder, false)
+      activeJob = state
 
       try {
         await orchestrate({
@@ -608,24 +631,16 @@ async function handle(req, res, ctx) {
 
       return sendJson(res, 200, { ok: true, folder, imageCount: images.length })
     } finally {
+      activeJob = null
       jobInProgress = false
     }
   }
 
   if (req.method === 'POST' && p === '/api/stop-job') {
-    if (jobInProgress) throw httpError('a job is already running', 409)
-    jobInProgress = true
-    try {
-      const state = await loadState(ctx.jobDir)
-      state.stopRequested = true
-      await saveState(ctx.jobDir, state)
-      return sendJson(res, 200, { ok: true })
-    } catch (e) {
-      console.error('stop job error:', e)
-      throw httpError('failed to stop job: ' + e.message, 500)
-    } finally {
-      jobInProgress = false
-    }
+    const live = liveJob(ctx.jobDir)
+    if (!live) return sendJson(res, 200, { ok: true, stopped: false })
+    live.stopRequested = true
+    return sendJson(res, 200, { ok: true, stopped: true })
   }
 
   throw httpError('not found', 404)
