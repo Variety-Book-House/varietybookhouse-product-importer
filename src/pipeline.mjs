@@ -116,6 +116,7 @@ function writeBook(state, key, list, indexByFile) {
         dismissed: old.dismissed ?? false,
         commitError: old.commitError ?? null,
         urls: old.urls ?? null,
+        skipped: old.skipped ?? null,
         enrich: old.enrich ?? null,
       }
     : {}
@@ -426,6 +427,7 @@ async function run({ folder, dryRun, limit, state, retryFailed, autoEnrich, prog
   }
 
   for (let i = 0; i < work.length; i++) {
+    if (state.stopRequested) break
     const { file, buf, entry } = work[i]
     const label = `[${i + 1}/${work.length}] ${file}`
     const cropPath = path.join(cropsDir, `${entry.sha}.jpg`)
@@ -537,7 +539,7 @@ async function run({ folder, dryRun, limit, state, retryFailed, autoEnrich, prog
     if (book?.front && book?.back) await finalizeBook(key)
   }
 
-  if (!phaseAllowed(stopAt, 'match')) {
+  if (state.stopRequested || !phaseAllowed(stopAt, 'match')) {
     state.save()
     return { processed, failed, books: state.books }
   }

@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import pg from 'pg'
 import { loadConfig } from './config.mjs'
+import { duplicateImageReason } from './dedupe.mjs'
 
 const CATALOGUE_PATH = process.env.BSI_CATALOGUE_PATH
   || fileURLToPath(new URL('../data/products.json', import.meta.url))
@@ -166,6 +167,13 @@ export async function ensureGenres(client, genres) {
   }
 }
 
+/** Current cover URLs of a product, or null when the product does not exist. Read-only. */
+export async function getProductImages(productId) {
+  const { rows } = await getPool().query(`SELECT images, thumbnails FROM products WHERE id = $1`, [productId])
+  if (rows.length === 0) return null
+  return { images: rows[0].images ?? [], thumbnails: rows[0].thumbnails ?? [] }
+}
+
 export async function commitBook({ productId, newImages, newThumbnails, isbn, genre = [], orientation = 'portrait', placement = 'front' }) {
   const client = await getPool().connect()
   try {
@@ -175,6 +183,13 @@ export async function commitBook({ productId, newImages, newThumbnails, isbn, ge
       [productId],
     )
     if (rows.length === 0) throw new Error(`product ${productId} not found`)
+    // commit.mjs already checks before uploading; this re-check under the row lock covers a
+    // concurrent commit landing in between. Nothing is written when the covers are already there.
+    const duplicate = duplicateImageReason(rows[0].images, newImages)
+    if (duplicate) {
+      await client.query('ROLLBACK')
+      return { skipped: true, reason: duplicate, images: rows[0].images ?? [], thumbnails: rows[0].thumbnails ?? [] }
+    }
     const merged = mergePairs(newImages ?? [], newThumbnails ?? [], rows[0].images ?? [], rows[0].thumbnails ?? [], placement)
     const mergedGenre = mergeGenres(rows[0].genre, genre)
     await ensureGenres(client, mergedGenre)
