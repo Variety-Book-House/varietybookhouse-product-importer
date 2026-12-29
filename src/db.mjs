@@ -207,6 +207,48 @@ export async function commitBook({ productId, newImages, newThumbnails, isbn, ge
   }
 }
 
+/**
+ * `products.author` no longer exists: authors live in `authors` (unique name) and are linked
+ * through `product_authors` (sort_order keeps the printed order). A comma separates several
+ * authors, the same rule the 2026-11-11 migration used when it split the old column.
+ */
+export function splitAuthors(raw) {
+  const seen = new Set()
+  const out = []
+  for (const part of String(raw ?? '').split(',')) {
+    const name = part.replace(/\s+/g, ' ').trim()
+    if (!name || seen.has(name.toLowerCase())) continue
+    seen.add(name.toLowerCase())
+    out.push(name)
+  }
+  return out
+}
+
+async function ensureAuthor(client, name) {
+  // match case-insensitively so "j k rowling" does not create a second row next to "J K Rowling"
+  const found = await client.query(`SELECT id FROM authors WHERE lower(name) = lower($1) ORDER BY created_at LIMIT 1`, [name])
+  if (found.rows[0]) return found.rows[0].id
+  const ins = await client.query(
+    `INSERT INTO authors (name) VALUES ($1) ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name RETURNING id`,
+    [name],
+  )
+  return ins.rows[0].id
+}
+
+/** MUST run inside the transaction that created the product (same client). */
+export async function linkAuthors(client, productId, authorText) {
+  const names = splitAuthors(authorText)
+  for (let i = 0; i < names.length; i++) {
+    const authorId = await ensureAuthor(client, names[i])
+    await client.query(
+      `INSERT INTO product_authors (product_id, author_id, sort_order) VALUES ($1, $2, $3)
+       ON CONFLICT (product_id, author_id) DO NOTHING`,
+      [productId, authorId, i],
+    )
+  }
+  return names
+}
+
 export async function createProduct({ title, author, mrp, isbn, images, thumbnails, genres = [] }) {
   const genresClean = genres ?? []
   const client = await getPool().connect()
@@ -214,12 +256,14 @@ export async function createProduct({ title, author, mrp, isbn, images, thumbnai
     await client.query('BEGIN')
     await ensureGenres(client, genresClean)
     const { rows } = await client.query(
-      `INSERT INTO products (title, author, mrp, "ISBN", images, thumbnails, stock, is_active, genre)
-       VALUES ($1, $2, $3, $4, $5, $6, 0, true, $7) RETURNING id`,
-      [title, author ?? null, mrp, isbn ?? null, images ?? [], thumbnails ?? [], genresClean],
+      `INSERT INTO products (title, mrp, "ISBN", images, thumbnails, stock, is_active, genre)
+       VALUES ($1, $2, $3, $4, $5, 0, true, $6) RETURNING id`,
+      [title, mrp, isbn || null, images ?? [], thumbnails ?? [], genresClean],
     )
+    const id = rows[0].id
+    await linkAuthors(client, id, author)
     await client.query('COMMIT')
-    return rows[0].id
+    return id
   } catch (e) {
     await client.query('ROLLBACK').catch(() => { })
     throw e

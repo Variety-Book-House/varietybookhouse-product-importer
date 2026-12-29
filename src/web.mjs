@@ -285,11 +285,11 @@ async function handleBookAction(req, res, ctx, key, action) {
   const title = typeof body.title === 'string' ? body.title.trim() : ''
   const author = typeof body.author === 'string' ? body.author.trim() : ''
   const isbn = typeof body.isbn === 'string' ? body.isbn.replace(/[\s-]/g, '') : ''
-  let mrp = null
-  if (body.mrp !== undefined && body.mrp !== null && String(body.mrp).trim() !== '') {
-    mrp = Number(body.mrp)
-    if (!Number.isFinite(mrp) || mrp <= 0) throw httpError('mrp must be a positive number', 400)
-  }
+  // products.mrp is an integer NOT NULL column, so a missing or fractional price would fail in SQL
+  const mrpRaw = body.mrp === undefined || body.mrp === null ? '' : String(body.mrp).replace(/[₹,\s]/g, '')
+  if (mrpRaw === '') throw httpError('mrp is required (whole rupees)', 400)
+  const mrp = Number(mrpRaw)
+  if (!Number.isInteger(mrp) || mrp <= 0) throw httpError('mrp must be a positive whole number of rupees', 400)
   if (!title) throw httpError('title is required', 400)
 
   let id
