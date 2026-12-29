@@ -457,6 +457,21 @@
   .failed-item .fname { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; font-weight: 600; }
   .failed-item .ferr { color: var(--red); font-size: 12.5px; flex: 1; }
 
+  .warn-banner {
+    margin: 12px 24px 0;
+    padding: 12px 16px;
+    border: 1px solid var(--amber);
+    background: var(--amber-dim);
+    border-radius: var(--radius);
+    font-size: 13.5px;
+    line-height: 1.5;
+  }
+  .warn-banner strong { display: block; margin-bottom: 2px; }
+  .warn-banner code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12.5px;
+  }
+
   .empty {
     text-align: center;
     color: var(--muted);
@@ -623,6 +638,8 @@
       <button class="primary" id="btn-commit" type="button">Commit to database</button>
     </div>
   </header>
+
+  <section id="catalogue-warning" class="warn-banner" role="alert" hidden></section>
 
   <section id="progress" class="progress" hidden>
     <div class="progress-head">
@@ -1034,6 +1051,8 @@
       : 'LLM offline (enrich falls back)';
     setPill('pill-llm', llmOk, llmLabel, true);
 
+    renderCatalogueWarning();
+
     var n = committable().length;
     var btn = document.getElementById('btn-commit');
     btn.disabled = busy || state.dryRun || n === 0;
@@ -1042,6 +1061,32 @@
       : n > 0
         ? 'Commit to database (' + n + ')'
         : 'Commit to database';
+  }
+
+  // Without data/products.json every book silently gets no suggestions ("database unavailable");
+  // say so, because that is the usual reason the Candidates list is missing.
+  function renderCatalogueWarning() {
+    var box = document.getElementById('catalogue-warning');
+    var db = state.db || {};
+    box.innerHTML = '';
+    if (db.error) {
+      box.appendChild(h('strong', { text: 'Product catalogue not loaded, so there are no suggested candidates.' }));
+      box.appendChild(h('div', { text: db.error }));
+      box.appendChild(h('div', {}, [
+        'Fix: make sure ',
+        h('code', { text: 'data/products.json' }),
+        ' exists (it is in the repo, so run ',
+        h('code', { text: 'git pull' }),
+        ', or copy it from another machine). Then press Process this folder again; scans already read are not redone, only matching is.'
+      ]));
+      box.hidden = false;
+    } else if (db.configured === false) {
+      box.appendChild(h('strong', { text: 'DATABASE_URL is not set.' }));
+      box.appendChild(h('div', { text: 'Suggestions work, but Commit to database will fail until it is set in .env.' }));
+      box.hidden = false;
+    } else {
+      box.hidden = true;
+    }
   }
 
   function renderTabs() {
@@ -1490,9 +1535,9 @@
       });
       return h('label', {}, [h('span', { text: name }), input]);
     }
-    form.appendChild(field('title', book.title, 'Book title'));
-    form.appendChild(field('author', book.author, 'Author'));
-    form.appendChild(field('mrp', book.price, 'MRP in ₹'));
+    form.appendChild(field('title', book.title, 'Book title (required)'));
+    form.appendChild(field('author', book.author, 'Author (comma between several)'));
+    form.appendChild(field('mrp', book.price != null && isFinite(book.price) ? Math.round(book.price) : '', 'MRP in ₹, whole number (required)'));
     form.appendChild(field('isbn', book.isbn, 'ISBN'));
     var btn = h('button', { type: 'submit', text: busy ? 'Creating…' : 'Create & use' });
     btn.disabled = busy;
@@ -1874,12 +1919,24 @@
   }
 
   async function createProduct(book, form) {
+    var title = form.elements.title.value.trim();
+    var mrpText = form.elements.mrp.value.replace(/[₹,\s]/g, '');
+    var mrpNum = Number(mrpText);
+    if (!title) {
+      toast('Title is required to create a product');
+      form.elements.title.focus();
+      return;
+    }
+    if (mrpText === '' || !Number.isInteger(mrpNum) || mrpNum <= 0) {
+      toast('MRP is required, as a whole number of rupees (for example 250)');
+      form.elements.mrp.focus();
+      return;
+    }
     await withBusy(async function () {
       var data = {};
       ['title', 'author', 'mrp', 'isbn'].forEach(function (n) {
         data[n] = form.elements[n].value.trim();
       });
-      if (data.mrp === '') data.mrp = null;
       var key = encodeURIComponent(book.key);
       var res = await api('/api/book/' + key + '/create', {
         method: 'POST',

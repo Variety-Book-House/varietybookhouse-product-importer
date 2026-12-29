@@ -107,6 +107,7 @@ describe('JobState', () => {
   it('corrupt state.json falls back to empty state without throwing', () => {
     fs.writeFileSync(path.join(dir, 'state.json'), '{ not json')
     const s = new JobState(dir).load()
-    expect(s.state).toEqual(emptyState())
+    // updatedAt is a fresh timestamp each call, so it can differ by a millisecond
+    expect(s.state).toEqual({ ...emptyState(), updatedAt: s.state.updatedAt })
   })
 })

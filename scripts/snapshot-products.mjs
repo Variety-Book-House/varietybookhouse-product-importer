@@ -25,7 +25,14 @@ if (!ok) {
 
 const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 1 })
 try {
-  const { rows } = await pool.query(`SELECT id, title, author, mrp, "ISBN" FROM products`)
+  // products.author was dropped; authors are joined back in, in printed order, as one string
+  const { rows } = await pool.query(
+    `SELECT p.id, p.title, p.mrp, p."ISBN",
+            COALESCE((SELECT string_agg(a.name, ', ' ORDER BY pa.sort_order, a.name)
+                        FROM product_authors pa JOIN authors a ON a.id = pa.author_id
+                       WHERE pa.product_id = p.id), '') AS author
+       FROM products p`,
+  )
   const products = rows.map((r) => ({
     id: r.id,
     title: r.title ?? '',
