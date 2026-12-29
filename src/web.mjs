@@ -646,6 +646,16 @@ async function handle(req, res, ctx) {
   throw httpError('not found', 404)
 }
 
+// used by the double-click launchers (`--open`); failure to find a browser is not an error
+function openBrowser(url) {
+  const [cmd, args] = process.platform === 'win32'
+    ? ['cmd', ['/c', 'start', '', url]]
+    : process.platform === 'darwin'
+      ? ['open', [url]]
+      : ['xdg-open', [url]]
+  execFile(cmd, args, () => {})
+}
+
 export function startServer({ port, jobDir = defaultJobDir, checks = {}, pickFolder } = {}) {
   const listenPort = port ?? (Number(process.env.WEB_PORT || 4173) || 4173)
   const ctx = { jobDir, pickFolder, checks: { ...defaultChecks(), ...checks } }
@@ -676,8 +686,12 @@ if (isDirectRun()) {
     if (args[i] === '--port') port = Number(args[i + 1])
     else if (args[i].startsWith('--port=')) port = Number(args[i].slice(7))
   }
-  startServer(port !== undefined && Number.isFinite(port) ? { port } : {}).catch((err) => {
-    console.error(err.message || err)
-    process.exit(1)
-  })
+  startServer(port !== undefined && Number.isFinite(port) ? { port } : {})
+    .then((server) => {
+      if (args.includes('--open')) openBrowser(`http://localhost:${server.address().port}`)
+    })
+    .catch((err) => {
+      console.error(err.message || err)
+      process.exit(1)
+    })
 }

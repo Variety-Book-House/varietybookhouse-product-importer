@@ -126,6 +126,12 @@ node src/web.mjs
 # then open http://localhost:4173
 ```
 
+**One-click start:** double-click `Start Importer.bat` (Windows) or `Start Importer.command` (Mac). It installs
+dependencies on the first run, starts the server and opens the browser (`node src/web.mjs --open`). Keep its
+window open while you work; closing it stops the app. On Windows you can right-click the `.bat` → Send to →
+Desktop (create shortcut). The scripts still need Node.js and the Python packages from `requirements.txt`
+(and `PYTHON_BIN` in `.env` pointing at the interpreter they were installed into).
+
 - Review `needs_review` books and confirm/dismiss candidate products.
 - "Use original" toggles a card's thumbnail between the cropped image and the uncropped original.
 - Commit writes books to Postgres and uploads thumbnails to R2.
