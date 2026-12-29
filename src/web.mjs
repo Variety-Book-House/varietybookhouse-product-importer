@@ -3,7 +3,9 @@ import http from 'node:http'
 import { readFile, writeFile, rename, stat, mkdir, readdir, copyFile } from 'node:fs/promises'
 import { createReadStream, existsSync } from 'node:fs'
 import path from 'node:path'
+import os from 'node:os'
 import { fileURLToPath } from 'node:url'
+import { execFile } from 'node:child_process'
 import { getProgress } from './progress.mjs'
 import { pythonLaunch } from './py.mjs'
 import { enrichBook, llmStatus, enrichDefaults } from './enrich.mjs'
@@ -82,9 +84,49 @@ async function dirHasImages(dir) {
   return false
 }
 
+// Native "choose folder" dialog on the machine running the server (the UI is local-only).
+// Resolves to an absolute path, or null when the user cancels.
+export function pickFolderDialog({ run = execFile, platform = process.platform } = {}) {
+  const prompt = 'Select folder containing book scans'
+  let cmd, args
+  if (platform === 'darwin') {
+    cmd = 'osascript'
+    args = [
+      '-e', 'tell application "System Events" to activate',
+      '-e', `POSIX path of (choose folder with prompt "${prompt}")`,
+    ]
+  } else if (platform === 'win32') {
+    cmd = 'powershell'
+    // UTF-8 stdout keeps non-ASCII folder names intact; the TopMost owner stops the dialog opening behind the browser
+    args = ['-NoProfile', '-STA', '-Command',
+      '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; ' +
+      'Add-Type -AssemblyName System.Windows.Forms; ' +
+      '$o = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true }; ' +
+      `$d = New-Object System.Windows.Forms.FolderBrowserDialog -Property @{ Description = '${prompt}' }; ` +
+      "if ($d.ShowDialog($o) -eq 'OK') { $d.SelectedPath }"]
+  } else {
+    cmd = 'zenity'
+    args = ['--file-selection', '--directory', `--title=${prompt}`]
+  }
+  return new Promise((resolve, reject) => {
+    run(cmd, args, { timeout: 10 * 60 * 1000 }, (err, stdout, stderr) => {
+      const out = String(stdout ?? '').trim()
+      if (err) {
+        // osascript exits 1 with "(-128)" on cancel; zenity exits 1 with no output
+        if (/-128|cancel/i.test(String(stderr)) || (err.code === 1 && !String(stderr).trim())) return resolve(null)
+        if (err.code === 'ENOENT') return reject(httpError(`no folder dialog available (${cmd} not found)`, 501))
+        return reject(httpError(`folder dialog failed: ${String(stderr).trim() || err.message}`, 500))
+      }
+      if (!out) return resolve(null)
+      resolve(/^([\\/]|[A-Za-z]:[\\/]?)$/.test(out) ? out : out.replace(/[\\/]+$/, ''))
+    })
+  })
+}
+
 const IMAGE_EXT = /\.(jpe?g|png|webp|heic)$/i
 
 let jobInProgress = false
+let pickingFolder = false
 let ocrCheckPromise = null
 let llmCheckPromise = null
 
@@ -483,9 +525,20 @@ async function handle(req, res, ctx) {
 
   if (req.method === 'GET' && p === '/api/browse') {
     const url = new URL(req.url, 'http://localhost')
-    const dir = url.searchParams.get('path') || process.cwd()
+    const dir = url.searchParams.get('path') || os.homedir()
     const result = await browseDir(dir)
     return sendJson(res, 200, result)
+  }
+
+  if (req.method === 'POST' && p === '/api/pick-folder') {
+    if (pickingFolder) throw httpError('a folder dialog is already open', 409)
+    pickingFolder = true
+    try {
+      const folder = await (ctx.pickFolder ?? pickFolderDialog)()
+      return sendJson(res, 200, folder ? { ok: true, folder } : { ok: true, cancelled: true })
+    } finally {
+      pickingFolder = false
+    }
   }
 
   if (req.method === 'GET' && p === '/api/search') {
@@ -578,9 +631,9 @@ async function handle(req, res, ctx) {
   throw httpError('not found', 404)
 }
 
-export function startServer({ port, jobDir = defaultJobDir, checks = {} } = {}) {
+export function startServer({ port, jobDir = defaultJobDir, checks = {}, pickFolder } = {}) {
   const listenPort = port ?? (Number(process.env.WEB_PORT || 4173) || 4173)
-  const ctx = { jobDir, checks: { ...defaultChecks(), ...checks } }
+  const ctx = { jobDir, pickFolder, checks: { ...defaultChecks(), ...checks } }
   const server = http.createServer((req, res) => {
     handle(req, res, ctx).catch((err) => {
       if (!res.headersSent) sendJson(res, err.status || 500, { error: err.message || String(err) })

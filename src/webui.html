@@ -643,6 +643,9 @@
         <h3>Select folder containing book scans</h3>
       </div>
       <div style="padding: 18px;">
+        <div class="action-row" style="margin-bottom: 12px;">
+          <button class="primary" id="btn-pick-finder" type="button">Choose in Finder…</button>
+        </div>
         <div class="folder-input-row">
           <input id="folder-path-input" type="text" placeholder="Paste folder path, e.g. /Users/.../Scans">
           <button class="ghost" id="btn-open-path" type="button">Open path</button>
@@ -860,7 +863,7 @@
         render();
       } else {
         document.getElementById('folder-picker').hidden = false;
-        initBrowser(browserPath || '/Users/pratulwadhwa/Documents/Workspace/VarietyBookHouse');
+        initBrowser(browserPath || '');
         render();
       }
     } catch (e) {
@@ -874,25 +877,26 @@
   }
 
   async function initBrowser(startPath) {
-    browserPath = startPath;
-    document.getElementById('browser-path').textContent = browserPath;
-    document.getElementById('folder-path-input').value = browserPath;
-    document.getElementById('btn-go-up').hidden = browserPath === pathRoot();
     try {
-      var data = await api('/api/browse?path=' + encodeURIComponent(browserPath));
+      var data = await api('/api/browse?path=' + encodeURIComponent(startPath));
+      browserPath = data.dir;
+      document.getElementById('browser-path').textContent = browserPath;
+      document.getElementById('folder-path-input').value = browserPath;
+      document.getElementById('btn-go-up').hidden = pathDirname(browserPath) === browserPath;
       renderBrowser(data);
     } catch (e) {
       toast('Failed to browse: ' + e.message);
     }
   }
 
-  function pathRoot() {
-    return '/';
-  }
-
+  // Handles both POSIX (/a/b) and Windows (C:\a\b) paths; a root returns itself.
   function pathDirname(p) {
-    var i = p.lastIndexOf('/');
-    return i > 0 ? p.substring(0, i) : '/';
+    var trimmed = p.replace(/[\\/]+$/, '');
+    var i = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+    if (i < 0) return p;
+    if (i === 0) return p[0];
+    var parent = trimmed.substring(0, i);
+    return /^[A-Za-z]:$/.test(parent) ? parent + '\\' : parent;
   }
 
   function renderBrowser(data) {
@@ -1805,7 +1809,21 @@
   document.getElementById('btn-change-folder').addEventListener('click', function () {
     choosingFolder = true;
     document.getElementById('folder-picker').hidden = false;
-    initBrowser(state && state.folder ? state.folder : '/Users/pratulwadhwa/Documents/Workspace/VarietyBookHouse');
+    initBrowser(state && state.folder ? state.folder : '');
+  });
+  document.getElementById('btn-pick-finder').addEventListener('click', async function () {
+    var btn = this;
+    btn.disabled = true;
+    btn.textContent = 'Waiting for Finder…';
+    try {
+      var res = await api('/api/pick-folder', { method: 'POST' });
+      if (res.folder) initBrowser(res.folder);
+    } catch (e) {
+      toast('Could not open folder dialog: ' + e.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Choose in Finder…';
+    }
   });
   document.getElementById('btn-open-path').addEventListener('click', function () {
     var input = document.getElementById('folder-path-input').value.trim();
@@ -1823,9 +1841,8 @@
     }
   });
   document.getElementById('btn-go-up').addEventListener('click', function () {
-    if (browserPath !== pathRoot()) {
-      initBrowser(pathDirname(browserPath));
-    }
+    var parent = pathDirname(browserPath);
+    if (parent !== browserPath) initBrowser(parent);
   });
 
   setInterval(function () {
