@@ -71,7 +71,7 @@ cp .env.example .env        # Windows: copy .env.example .env
 
 | Variable                  | Required for | Purpose                                         |
 | ------------------------- | ------------ | ----------------------------------------------- |
-| `DATABASE_URL`            | matching / commit | Neon Postgres connection for the product catalogue |
+| `DATABASE_URL`            | commit / snapshot | Neon Postgres connection for the product catalogue. Also accepts the website's `DB_TARGET=main\|dev` with `DATABASE_URL_MAIN` / `DATABASE_URL_DEV` |
 | `R2_ACCOUNT_ID` + keys    | commit       | Cloudflare R2 bucket for uploaded thumbnails     |
 | `R2_BUCKET` / `R2_PUBLIC_URL` | commit   | R2 bucket name and public base URL               |
 | `WEB_PORT`                | optional     | Web UI port (default `4173`)                     |

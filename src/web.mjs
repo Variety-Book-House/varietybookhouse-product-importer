@@ -10,6 +10,7 @@ import { getProgress } from './progress.mjs'
 import { pythonLaunch } from './py.mjs'
 import { enrichBook, llmStatus, enrichDefaults } from './enrich.mjs'
 import { isValidIsbn } from './match.mjs'
+import { resolveDatabaseUrl } from './config.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const defaultJobDir = path.resolve(here, '..', 'job')
@@ -175,7 +176,7 @@ function defaultChecks() {
       return ocrCheckPromise
     },
     db: async () => {
-      const configured = Boolean(process.env.DATABASE_URL)
+      const configured = Boolean(resolveDatabaseUrl().url)
       try {
         const { fetchProducts, catalogueStatus } = await import('./db.mjs')
         const products = await fetchProducts()

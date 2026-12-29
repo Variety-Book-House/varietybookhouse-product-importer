@@ -45,7 +45,7 @@ book-scan-importer/
 
 | Var | Default | Purpose |
 | --- | --- | --- |
-| `DATABASE_URL` | *(required for commit only)* | Neon Postgres, same as main repo. Matching reads `data/products.json`. |
+| `DATABASE_URL` | *(required for commit only)* | Neon Postgres, same as main repo. Matching reads `data/products.json`. Resolved by `resolveDatabaseUrl()` (config.mjs) with the website's rule: `DB_TARGET=main` → `DATABASE_URL_MAIN`, `dev` → `DATABASE_URL_DEV`, unset → `DATABASE_URL`; with none of those but exactly one of the `_MAIN`/`_DEV` names set, that one; both set without `DB_TARGET` is an error. |
 | `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET` (`products`), `R2_PUBLIC_URL` | *(required for commit)* | Cloudflare R2 |
 | `WEB_PORT` | `4173` | UI port |
 | `GOOGLE_BOOKS_API_KEY` | *(optional)* | Free Google Books key — avoids keyless rate limits during ISBN enrichment |
